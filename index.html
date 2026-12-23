@@ -104,6 +104,13 @@
     .sim-section-title { font-size: 0.95rem; font-weight: 700; color: var(--accent); margin: 20px 0 10px; display: flex; justify-content: space-between; align-items: center; }
     .sim-mini-input { width: 58px; background: var(--bg); color: var(--text); border: 1px solid #475569; border-radius: 6px; padding: 5px 6px; text-align: center; font-weight: 600; font-size: 0.84rem; }
     .sim-formula-note { font-size: 0.78rem; color: var(--text-muted); background: var(--bg); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); margin-bottom: 12px; }
+
+    /* Macro / Parent topic rows (auto-totalizers) */
+    tbody tr.parent-row { background: rgba(56,189,248,0.06); }
+    tbody tr.parent-row:hover { background: rgba(56,189,248,0.10); }
+    .macro-badge { display: inline-block; margin-left: 6px; padding: 2px 7px; border-radius: 5px; font-size: 0.68rem; font-weight: 700; text-transform: uppercase; background: rgba(56,189,248,0.18); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.35); vertical-align: middle; }
+    .macro-stat { font-size: 0.82rem; font-weight: 700; color: #cbd5e1; }
+    .macro-note { font-size: 0.78rem; color: var(--text-muted); font-style: italic; }
   </style>
 </head>
 <body>
@@ -197,7 +204,9 @@
       <div class="filter-bar">
         <input type="text" id="topicSearch" placeholder="🔍 Filtrar assunto do edital..." oninput="renderTopicsTable()" />
         <select id="topicFilter" onchange="renderTopicsTable()" style="background:var(--bg);color:var(--text);border:1px solid #475569;border-radius:8px;padding:8px 10px;">
-          <option value="all">Todos os assuntos</option>
+          <option value="all">Todos os assuntos (Macro + Subtópicos)</option>
+          <option value="leaf_only">Apenas estudáveis (sem tópicos-pai)</option>
+          <option value="macro_only">Apenas tópicos-pai (resumo macro)</option>
           <option value="pending">Não estudados</option>
           <option value="studied">Estudados</option>
           <option value="review">Com revisão &gt; 0</option>
@@ -439,11 +448,16 @@
       document.getElementById('cycleProgressBar').style.width = `${pctCycle}%`;
       document.getElementById('cycleProgressText').textContent = `${pctCycle}% do ciclo (${fmtHM(totalDone)} / ${fmtHM(totalTarget)})`;
 
-      // Overall accuracy
+      // Overall accuracy (only leaf/studyable topics, no double counting)
       let sumQ = 0, sumOk = 0;
-      Object.values(state.topics).forEach(t => {
-        sumQ += Number(t.q) || 0;
-        sumOk += Number(t.ok) || 0;
+      DISCIPLINES.forEach(d => {
+        const { isParent } = getDisciplineHierarchy(d);
+        d.topics.forEach((_, idx) => {
+          if (isParent[idx]) return;
+          const t = getTopicState(d.id, idx);
+          sumQ += Number(t.q) || 0;
+          sumOk += Number(t.ok) || 0;
+        });
       });
       document.getElementById('kpiOverallPct').textContent = sumQ > 0 ? `${Math.round((sumOk / sumQ) * 100)}%` : '—';
 
@@ -453,11 +467,43 @@
         : `Meta de ${disc.shortName} concluída neste ciclo! Avance para a próxima disciplina.`;
     }
 
+
+    // Hierarchy helpers: identify parent/macro topics and their leaf descendants (no double counting)
+    const HIERARCHY_CACHE = {};
+    function extractTopicCode(title) {
+      const m = (title || '').trim().match(/^([A-Z]+\.\d+(?:\.\d+)*|\d+(?:\.\d+)*)/);
+      return m ? m[1] : null;
+    }
+
+    function getDisciplineHierarchy(disc) {
+      if (HIERARCHY_CACHE[disc.id]) return HIERARCHY_CACHE[disc.id];
+      const codes = disc.topics.map(t => extractTopicCode(t[0]));
+      const isParent = codes.map((c, i) => {
+        if (!c) return false;
+        return codes.some((other, j) => j !== i && other && other.startsWith(c + '.'));
+      });
+      const leafChildren = codes.map((c, i) => {
+        if (!isParent[i] || !c) return [];
+        const leaves = [];
+        codes.forEach((other, j) => {
+          if (j !== i && other && other.startsWith(c + '.') && !isParent[j]) {
+            leaves.push(j);
+          }
+        });
+        return leaves;
+      });
+      HIERARCHY_CACHE[disc.id] = { codes, isParent, leafChildren };
+      return HIERARCHY_CACHE[disc.id];
+    }
+
     function renderDisciplineHeader() {
       const disc = DISCIPLINES.find(d => d.id === state.activeTab);
       const targetMin = getDiscTargetMinutes(disc);
-      let studied = 0, totalRev = 0, sumQ = 0, sumOk = 0;
+      const { isParent } = getDisciplineHierarchy(disc);
+      let studied = 0, totalLeaf = 0, totalRev = 0, sumQ = 0, sumOk = 0;
       disc.topics.forEach((_, idx) => {
+        if (isParent[idx]) return;
+        totalLeaf++;
         const t = getTopicState(disc.id, idx);
         if (t.studied) studied++;
         totalRev += Number(t.rev) || 0;
@@ -469,7 +515,7 @@
       document.getElementById('discTitle').innerHTML = `<span class="tab-dot" style="background:${disc.color};width:12px;height:12px"></span> ${disc.name}`;
       document.getElementById('discSubtitle').textContent = `${disc.questions} questões (${disc.weight}% da prova) • Meta no ciclo: ${fmtHM(targetMin)} • ${disc.note}`;
       document.getElementById('discMiniStats').innerHTML = `
-        <span class="prio-badge prio-local">${studied}/${disc.topics.length} estudados</span>
+        <span class="prio-badge prio-local">${studied}/${totalLeaf} estudados</span>
         <span class="prio-badge prio-med">${totalRev} revisões</span>
         <span class="prio-badge prio-high">${sumQ} questões</span>
         <span class="pct-pill ${pct === null ? 'pct-none' : pct >= 80 ? 'pct-good' : pct >= 60 ? 'pct-mid' : 'pct-bad'}">${pct === null ? '—' : pct + '% acerto'}</span>
@@ -482,23 +528,68 @@
       const filter = document.getElementById('topicFilter').value;
       const tbody = document.getElementById('topicsBody');
 
+      const { isParent, leafChildren } = getDisciplineHierarchy(disc);
+
       const rows = disc.topics.map((topic, idx) => {
         const [title, nota, freq] = topic;
+        const parentFlag = isParent[idx];
+
+        if (search && !title.toLowerCase().includes(search)) return '';
+        if (filter === 'leaf_only' && parentFlag) return '';
+        if (filter === 'macro_only' && !parentFlag) return '';
+
+        const isLocal = disc.id === 'hist_geo_to' || disc.id === 'leg_estadual';
+        const prioClass = isLocal ? 'prio-local' : nota >= 8 ? 'prio-high' : nota >= 5 ? 'prio-med' : 'prio-low';
+        const prioText = isLocal ? 'Local 0*.0/9' : `${nota} • ${freq}/9`;
+
+        if (parentFlag) {
+          const children = leafChildren[idx];
+          let cStudied = 0, cRev = 0, cQ = 0, cOk = 0;
+          children.forEach(cIdx => {
+            const ct = getTopicState(disc.id, cIdx);
+            if (ct.studied) cStudied++;
+            cRev += Number(ct.rev) || 0;
+            const cq = Number(ct.q) || 0;
+            cQ += cq;
+            cOk += Math.min(cq, Number(ct.ok) || 0);
+          });
+          const cErr = Math.max(0, cQ - cOk);
+          const cPct = cQ > 0 ? Math.round((cOk / cQ) * 100) : null;
+          const allStudied = children.length > 0 && cStudied === children.length;
+
+          if (filter === 'pending' && allStudied) return '';
+          if (filter === 'studied' && !allStudied) return '';
+          if (filter === 'review' && cRev <= 0) return '';
+          if (filter === 'low_pct' && (cPct === null || cPct >= 70)) return '';
+
+          const pctClass = cPct === null ? 'pct-none' : cPct >= 80 ? 'pct-good' : cPct >= 60 ? 'pct-mid' : 'pct-bad';
+          return `
+            <tr class="parent-row">
+              <td style="color:var(--accent);font-size:0.78rem;font-weight:700">${idx + 1}</td>
+              <td style="font-weight:700;color:#e2e8f0">${title} <span class="macro-badge">Macro • Auto</span></td>
+              <td><span class="prio-badge ${prioClass}">${prioText}</span></td>
+              <td style="text-align:center"><span class="macro-stat">${cStudied}/${children.length}</span></td>
+              <td style="text-align:center"><span class="macro-stat">${cRev}</span></td>
+              <td style="text-align:center"><span class="macro-stat">${cQ}</span></td>
+              <td style="text-align:center"><span class="macro-stat" style="color:#86efac">${cOk}</span></td>
+              <td style="text-align:center;color:${cErr > 0 ? '#fca5a5' : 'var(--text-muted)'};font-weight:700">${cErr}</td>
+              <td style="text-align:center"><span class="pct-pill ${pctClass}">${cPct === null ? '—' : cPct + '%'}</span></td>
+              <td><span class="macro-note">Totalizador automático de ${children.length} subtópico(s)</span></td>
+            </tr>
+          `;
+        }
+
         const t = getTopicState(disc.id, idx);
         const q = Number(t.q) || 0;
         const ok = Math.min(q, Number(t.ok) || 0);
         const err = Math.max(0, q - ok);
         const pct = q > 0 ? Math.round((ok / q) * 100) : null;
 
-        if (search && !title.toLowerCase().includes(search)) return '';
         if (filter === 'pending' && t.studied) return '';
         if (filter === 'studied' && !t.studied) return '';
         if (filter === 'review' && (Number(t.rev) || 0) <= 0) return '';
         if (filter === 'low_pct' && (pct === null || pct >= 70)) return '';
 
-        const isLocal = disc.id === 'hist_geo_to' || disc.id === 'leg_estadual';
-        const prioClass = isLocal ? 'prio-local' : nota >= 8 ? 'prio-high' : nota >= 5 ? 'prio-med' : 'prio-low';
-        const prioText = isLocal ? 'Local 0*.0/9' : `${nota} • ${freq}/9`;
         const pctClass = pct === null ? 'pct-none' : pct >= 80 ? 'pct-good' : pct >= 60 ? 'pct-mid' : 'pct-bad';
 
         return `
